@@ -11,22 +11,44 @@ services:
       timeout: 5s
       retries: 10
 
-  app:
-    build: .
-    environment:
+  migrate:
+    build: { context: ., target: build }
+    environment: &db-env
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
     depends_on:
-      db:
-        condition: service_healthy
+      db: { condition: service_healthy }
+
+  app:
+    build: { context: ., target: runtime }
+    environment:
+      <<: *db-env
+      GRAPHQL_INTROSPECTION: "true"
+    deploy: { replicas: 2 }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3917/graphql',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({query:'{ping}'})}).then(r=>r.json()).then(r=>process.exit(r.data?.ping==='pong'?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   nginx:
     image: nginx:alpine
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
-      - "3000:80"
+      - "127.0.0.1:${WALLET_PORT:-3000}:80"
     depends_on:
-      - app
+      app: { condition: service_healthy }
+
+  test:
+    profiles: [test]
+    build: { context: ., target: build }
+    environment: *db-env
+    command: ["npm", "test"]
+    depends_on:
+      db: { condition: service_healthy }
 
 volumes:
   db-data:
